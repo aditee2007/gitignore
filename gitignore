@@ -1,0 +1,69 @@
+# =========================
+# Environment & Secrets
+# =========================
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+
+# =========================
+# Dependencies
+# =========================
+node_modules/
+.pnp/
+.pnp.js
+venv/
+.venv/
+env/
+.env/
+vendor/
+
+# =========================
+# Build Outputs & Caches
+# =========================
+dist/
+build/
+out/
+.next/
+.nuxt/
+.cache/
+.turbo/
+.parcel-cache/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# =========================
+# Logs & Temp Files
+# =========================
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+*.tmp
+*.temp
+*.swp
+*.swo
+*~
+
+# =========================
+# OS & Editor Clutter
+# =========================
+.DS_Store
+.DS_Store?
+._*
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
