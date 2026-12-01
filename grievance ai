@@ -1,0 +1,163 @@
+from dataclasses import dataclass
+import re
+from pydantic import BaseModel, Field
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.linear_model import LogisticRegression
+from sklearn.pipeline import Pipeline, make_pipeline
+
+
+@dataclass(frozen=True)
+class QueuePolicy:
+    queue_name: str
+    default_sla_hours: int
+    urgent_sla_hours: int
+
+
+QUEUE_POLICIES: dict[str, QueuePolicy] = {
+    "billing": QueuePolicy("billing_support", default_sla_hours=24, urgent_sla_hours=8),
+    "technical": QueuePolicy("technical_triage", default_sla_hours=12, urgent_sla_hours=4),
+    "service_delay": QueuePolicy("operations_escalation", default_sla_hours=48, urgent_sla_hours=12),
+    "general": QueuePolicy("general_triage", default_sla_hours=72, urgent_sla_hours=24),
+}
+
+TRAINING_SAMPLES: list[tuple[str, str]] = [
+    ("Overcharged on monthly bill and refund is still pending", "billing"),
+    ("Duplicate payment deducted from account for invoice", "billing"),
+    ("Wrong tax amount charged on utility billing statement", "billing"),
+    ("Amount debited for failed transaction but not credited back", "billing"),
+    ("Portal login returns 500 error and dashboard fails to load", "technical"),
+    ("Mobile app crashes when uploading proof documents", "technical"),
+    ("Service outage in locality and connection is completely down", "technical"),
+    ("OTP verification code not arriving during login", "technical"),
+    ("Application pending for three weeks with no status update", "service_delay"),
+    ("Assigned officer has not responded to my grievance follow-up", "service_delay"),
+    ("Certificate delivery is delayed beyond committed timeline", "service_delay"),
+    ("Ticket closed without resolution or explanation", "service_delay"),
+    ("Need clarification on eligibility rules for scheme", "general"),
+    ("General feedback and suggestion to improve helpdesk form", "general"),
+]
+
+HIGH_URGENCY_KEYWORDS = {
+    "outage",
+    "down",
+    "refund",
+    "overcharge",
+    "fraud",
+    "urgent",
+    "emergency",
+    "safety",
+    "blocked",
+}
+
+LOW_URGENCY_KEYWORDS = {"suggestion", "feedback", "clarification", "query"}
+
+
+class GrievanceInput(BaseModel):
+    subject: str = Field(..., min_length=3, max_length=200)
+    description: str = Field(..., min_length=10, max_length=5000)
+    location: str | None = Field(default=None, max_length=120)
+
+
+class GrievanceDecision(BaseModel):
+    category: str
+    urgency: str
+    target_queue: str
+    sla_hours: int
+    confidence: float
+    needs_human_review: bool
+    redacted_preview: str
+    rationale: str
+
+
+def mask_pii(text: str) -> str:
+    """Mask common phone numbers and long numeric/account IDs before logging or analysis."""
+    masked = re.sub(r"\b(?:\+?\d{1,3}[-.\s]?)?(?:\d{10})\b", "[REDACTED_PHONE]", text)
+    masked = re.sub(r"\b\d{9,18}\b", "[REDACTED_ID]", masked)
+    return masked
+
+
+def build_classifier(samples: list[tuple[str, str]] = TRAINING_SAMPLES) -> Pipeline:
+    model = make_pipeline(
+        TfidfVectorizer(ngram_range=(1, 2), lowercase=True, sublinear_tf=True),
+        LogisticRegression(max_iter=1000),
+    )
+    texts = [mask_pii(text) for text, _ in samples]
+    labels = [label for _, label in samples]
+    model.fit(texts, labels)
+    return model
+
+
+def score_urgency(text: str) -> str:
+    lowered = text.lower()
+    if any(word in lowered for word in HIGH_URGENCY_KEYWORDS):
+        return "high"
+    if any(word in lowered for word in LOW_URGENCY_KEYWORDS):
+        return "low"
+    return "medium"
+
+
+class GrievanceRouter:
+    def __init__(
+        self,
+        model: Pipeline | None = None,
+        confidence_threshold: float = 0.45,
+    ) -> None:
+        self.model = model or build_classifier()
+        self.confidence_threshold = confidence_threshold
+
+    def route(self, grievance: GrievanceInput) -> GrievanceDecision:
+        raw_text = f"{grievance.subject}. {grievance.description}".strip()
+        sanitized_text = mask_pii(raw_text)
+
+        probabilities = self.model.predict_proba([sanitized_text])[0]
+        classes = list(self.model.classes_)
+        best_index = int(probabilities.argmax())
+        confidence = round(float(probabilities[best_index]), 3)
+        predicted_category = str(classes[best_index])
+
+        urgency = score_urgency(sanitized_text)
+        is_low_confidence = confidence < self.confidence_threshold
+        needs_human_review = is_low_confidence or urgency == "high"
+
+        if is_low_confidence:
+            policy = QUEUE_POLICIES["general"]
+            sla_hours = policy.urgent_sla_hours if urgency == "high" else policy.default_sla_hours
+            return GrievanceDecision(
+                category="needs_triage",
+                urgency=urgency,
+                target_queue="human_triage_queue",
+                sla_hours=sla_hours,
+                confidence=confidence,
+                needs_human_review=True,
+                redacted_preview=sanitized_text[:200],
+                rationale=f"Confidence {confidence} is below {self.confidence_threshold}; sent to human triage.",
+            )
+
+        policy = QUEUE_POLICIES.get(predicted_category, QUEUE_POLICIES["general"])
+        sla_hours = policy.urgent_sla_hours if urgency == "high" else policy.default_sla_hours
+
+        return GrievanceDecision(
+            category=predicted_category,
+            urgency=urgency,
+            target_queue=policy.queue_name,
+            sla_hours=sla_hours,
+            confidence=confidence,
+            needs_human_review=needs_human_review,
+            redacted_preview=sanitized_text[:200],
+            rationale=(
+                f"High-urgency {predicted_category} ticket flagged for review."
+                if urgency == "high"
+                else f"Routed to {policy.queue_name} with confidence {confidence}."
+            ),
+        )
+
+
+if __name__ == "__main__":
+    router = GrievanceRouter()
+    sample = GrievanceInput(
+        subject="Duplicate payment deducted on portal",
+        description="My account 123456789012 was charged twice for the same bill today.",
+        location="Bhopal",
+    )
+    decision = router.route(sample)
+    print(decision.model_dump_json(indent=2))
