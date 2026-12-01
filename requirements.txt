@@ -1,0 +1,14 @@
+# Web API & Server (if building a backend)
+fastapi>=0.115.0,<1.0.0
+uvicorn[standard]>=0.30.0,<1.0.0
+pydantic>=2.9.0,<3.0.0
+python-dotenv>=1.0.0,<2.0.0
+
+# Data & ML / NLP (optional - include what your project uses)
+numpy>=1.26.0,<3.0.0
+pandas>=2.2.0,<3.0.0
+scikit-learn>=1.5.0,<2.0.0
+
+# Testing & Linting (dev tools)
+pytest>=8.0.0,<9.0.0
+ruff>=0.6.0,<1.0.0
